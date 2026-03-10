@@ -1,0 +1,336 @@
+const BG = new Color(”#050508”)
+const BG2 = new Color(”#0d0d14”)
+const GOLD = new Color(”#d4a843”)
+const GREEN = new Color(”#00e87a”)
+const RED = new Color(”#ff3355”)
+const WHITE = new Color(”#eeeeff”)
+const GRAY = new Color(”#606080”)
+const GRAY2 = new Color(”#303050”)
+const MONO = “Menlo”
+
+async function fetchJ(url) {
+const r = new Request(url)
+r.timeoutInterval = 10
+return await r.loadJSON()
+}
+
+async function loadAll() {
+const [bT,eT,bM,eM,bO,eO,bL,eL,bC,eC] = await Promise.all([
+fetchJ(“https://fapi.binance.com/fapi/v1/ticker/24hr?symbol=BTCUSDT”),
+fetchJ(“https://fapi.binance.com/fapi/v1/ticker/24hr?symbol=ETHUSDT”),
+fetchJ(“https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT”),
+fetchJ(“https://fapi.binance.com/fapi/v1/premiumIndex?symbol=ETHUSDT”),
+fetchJ(“https://fapi.binance.com/fapi/v1/openInterest?symbol=BTCUSDT”),
+fetchJ(“https://fapi.binance.com/fapi/v1/openInterest?symbol=ETHUSDT”),
+fetchJ(“https://fapi.binance.com/futures/data/topLongShortAccountRatio?symbol=BTCUSDT&period=1h&limit=1”).catch(()=>null),
+fetchJ(“https://fapi.binance.com/futures/data/topLongShortAccountRatio?symbol=ETHUSDT&period=1h&limit=1”).catch(()=>null),
+fetchJ(“https://fapi.binance.com/fapi/v1/klines?symbol=BTCUSDT&interval=4h&limit=210”),
+fetchJ(“https://fapi.binance.com/fapi/v1/klines?symbol=ETHUSDT&interval=4h&limit=210”),
+])
+function parse(t,m,o,l,c) {
+return {
+price: parseFloat(t.lastPrice),
+chg24: parseFloat(t.priceChangePercent),
+high:  parseFloat(t.highPrice),
+low:   parseFloat(t.lowPrice),
+vol:   parseFloat(t.quoteVolume),
+mark:  parseFloat(m.markPrice),
+fund:  parseFloat(m.lastFundingRate),
+oi:    parseFloat(o.openInterest),
+ls:    l && l[0] ? parseFloat(l[0].longShortRatio) : null,
+candles: c.map(x => parseFloat(x[4]))
+}
+}
+return {
+btc: parse(bT,bM,bO,bL,bC),
+eth: parse(eT,eM,eO,eL,eC)
+}
+}
+
+function maCalc(arr, n) {
+if (!arr || arr.length < n) return null
+return arr.slice(-n).reduce((a,b)=>a+b,0) / n
+}
+
+function rsiCalc(arr, n) {
+n = n || 14
+if (!arr || arr.length < n+1) return null
+const sl = arr.slice(-(n+1))
+let g=0, l=0
+for (let i=1; i<sl.length; i++) {
+const d = sl[i]-sl[i-1]
+if (d>0) g+=d; else l+=Math.abs(d)
+}
+if (l===0) return 100
+return 100-(100/(1+(g/n)/(l/n)))
+}
+
+function getVerdict(price, candles, fund, ls) {
+let bull=0, total=0
+const MA200 = maCalc(candles, 200)
+const MA14  = maCalc(candles, 14)
+const RSI   = rsiCalc(candles)
+const B20   = maCalc(candles, 20)
+if (MA200) { total++; if(price>MA200) bull++ }
+if (MA14)  { total++; if(price>MA14)  bull++ }
+if (fund!=null) { total++; if(fund < -0.00005) bull++ }
+if (RSI!=null)  { total++; if(RSI < 35) bull++ }
+if (ls!=null)   { total++; if(ls > 1.2) bull++ }
+if (B20)   { total++; if(price>B20) bull++ }
+const score = total>0 ? bull/total : 0.5
+return {
+label: score>=0.65 ? “LONG” : score<=0.35 ? “SHORT” : “WAIT”,
+color: score>=0.65 ? GREEN : score<=0.35 ? RED : GRAY,
+score, bull, total, MA200, MA14, RSI, B20
+}
+}
+
+function fp(n, d) {
+d = d || 0
+if (n==null) return “n/a”
+return “$” + parseFloat(n).toLocaleString(“en-US”, {minimumFractionDigits:d, maximumFractionDigits:d})
+}
+
+function fb(n) {
+n = parseFloat(n)
+if (isNaN(n)) return “n/a”
+if (n>=1e9) return (n/1e9).toFixed(2)+“B”
+if (n>=1e6) return (n/1e6).toFixed(1)+“M”
+if (n>=1e3) return (n/1e3).toFixed(1)+“K”
+return n.toFixed(0)
+}
+
+function addRow(w, label, value, valColor) {
+const s = w.addStack()
+s.layoutHorizontally()
+const l = s.addText(label)
+l.font = new Font(MONO, 9)
+l.textColor = GRAY
+s.addSpacer()
+const v = s.addText(value)
+v.font = new Font(MONO, 10)
+v.textColor = valColor || WHITE
+}
+
+function buildWidget(data, size) {
+const btc = data.btc
+const eth = data.eth
+const bV = getVerdict(btc.price, btc.candles, btc.fund, btc.ls)
+const eV = getVerdict(eth.price, eth.candles, eth.fund, eth.ls)
+
+const w = new ListWidget()
+w.backgroundColor = BG
+w.setPadding(10, 12, 10, 12)
+
+const hdr = w.addStack()
+hdr.layoutHorizontally()
+const t = hdr.addText(“WOLF TERMINAL”)
+t.font = new Font(MONO, 10)
+t.textColor = GOLD
+hdr.addSpacer()
+const upd = hdr.addText(new Date().toLocaleTimeString(“ru-RU”, {hour:“2-digit”,minute:“2-digit”}))
+upd.font = new Font(MONO, 9)
+upd.textColor = GRAY2
+
+w.addSpacer(6)
+
+function coinBlock(coin, v, name) {
+const box = w.addStack()
+box.layoutVertically()
+box.backgroundColor = BG2
+box.cornerRadius = 6
+box.setPadding(7, 10, 7, 10)
+
+```
+const top = box.addStack()
+top.layoutHorizontally()
+top.centerAlignContent()
+
+const nm = top.addText(name)
+nm.font = new Font(MONO, 13)
+nm.textColor = WHITE
+
+top.addSpacer(6)
+
+const pr = top.addText(coin.price >= 1000 ? fp(coin.price, 0) : fp(coin.price, 1))
+pr.font = new Font(MONO, 12)
+pr.textColor = WHITE
+pr.minimumScaleFactor = 0.7
+
+top.addSpacer()
+
+const chgSign = coin.chg24 >= 0 ? "+" : ""
+const chgStr = chgSign + coin.chg24.toFixed(2) + "%"
+const chg = top.addText(chgStr)
+chg.font = new Font(MONO, 10)
+chg.textColor = coin.chg24 >= 0 ? GREEN : RED
+
+top.addSpacer(8)
+
+const vt = top.addText(v.label)
+vt.font = new Font(MONO, 10)
+vt.textColor = v.color
+
+if (size !== "small") {
+  box.addSpacer(4)
+  const mid = box.addStack()
+  mid.layoutHorizontally()
+
+  const fundPct = (coin.fund * 100).toFixed(4) + "%"
+  const fundColor = coin.fund < 0 ? GREEN : coin.fund > 0.0001 ? RED : GRAY
+  const f = mid.addText("FUND " + fundPct)
+  f.font = new Font(MONO, 8)
+  f.textColor = fundColor
+
+  mid.addSpacer()
+
+  if (v.RSI != null) {
+    const rsiColor = v.RSI < 35 ? GREEN : v.RSI > 65 ? RED : GRAY
+    const rs = mid.addText("RSI " + v.RSI.toFixed(0))
+    rs.font = new Font(MONO, 8)
+    rs.textColor = rsiColor
+  }
+
+  mid.addSpacer()
+
+  const sc = mid.addText(v.bull + "/" + v.total)
+  sc.font = new Font(MONO, 8)
+  sc.textColor = GRAY2
+}
+```
+
+}
+
+coinBlock(btc, bV, “BTC”)
+w.addSpacer(5)
+coinBlock(eth, eV, “ETH”)
+
+if (size !== “small”) {
+w.addSpacer(5)
+const eb = (eth.price / btc.price).toFixed(5)
+const ebColor = parseFloat(eb) < 0.025 ? RED : GOLD
+const ebRow = w.addStack()
+ebRow.layoutHorizontally()
+const ebL = ebRow.addText(“ETH/BTC”)
+ebL.font = new Font(MONO, 8)
+ebL.textColor = GRAY
+ebRow.addSpacer()
+const ebV2 = ebRow.addText(eb)
+ebV2.font = new Font(MONO, 9)
+ebV2.textColor = ebColor
+}
+
+return w
+}
+
+async function showFull(data) {
+const btc = data.btc
+const eth = data.eth
+const bV = getVerdict(btc.price, btc.candles, btc.fund, btc.ls)
+const eV = getVerdict(eth.price, eth.candles, eth.fund, eth.ls)
+const eb = (eth.price / btc.price).toFixed(5)
+const t = new Date().toLocaleTimeString(“ru-RU”)
+
+const lines = [
+“BTC  “ + fp(btc.price,0) + “  “ + (btc.chg24>=0?”+”:””) + btc.chg24.toFixed(2) + “%”,
+“MA200: “ + fp(bV.MA200,0) + “  RSI: “ + (bV.RSI ? bV.RSI.toFixed(1) : “n/a”),
+“Fund: “ + (btc.fund*100).toFixed(4) + “%  L/S: “ + (btc.ls ? btc.ls.toFixed(2) : “n/a”),
+“OI: “ + fb(btc.oi) + “ BTC  Vol: “ + fb(btc.vol),
+“==> “ + bV.label + “ (” + bV.bull + “/” + bV.total + “)”,
+“”,
+“ETH  “ + fp(eth.price,1) + “  “ + (eth.chg24>=0?”+”:””) + eth.chg24.toFixed(2) + “%”,
+“MA200: “ + fp(eV.MA200,0) + “  RSI: “ + (eV.RSI ? eV.RSI.toFixed(1) : “n/a”),
+“Fund: “ + (eth.fund*100).toFixed(4) + “%  L/S: “ + (eth.ls ? eth.ls.toFixed(2) : “n/a”),
+“OI: “ + fb(eth.oi) + “ ETH  Vol: “ + fb(eth.vol),
+“==> “ + eV.label + “ (” + eV.bull + “/” + eV.total + “)”,
+“”,
+“ETH/BTC: “ + eb,
+“Обновлено: “ + t
+]
+
+const a = new Alert()
+a.title = “WOLF TERMINAL”
+a.message = lines.join(”\n”)
+a.addAction(“Wolf AI Анализ”)
+a.addCancelAction(“Закрыть”)
+const idx = await a.present()
+if (idx === 0) await runAI(btc, eth, bV, eV, eb)
+}
+
+async function runAI(btc, eth, bV, eV, eb) {
+const prompt = [
+“Ты – Волк, легенда рынка. Краткий анализ (4 предложения):”,
+“”,
+“BTC: “ + fp(btc.price,0) + “ | 24ч: “ + btc.chg24.toFixed(2) + “% | MA200: “ + fp(bV.MA200,0) + “ | RSI: “ + (bV.RSI ? bV.RSI.toFixed(1) : “н/д”) + “ | Fund: “ + (btc.fund*100).toFixed(4) + “% | L/S: “ + (btc.ls ? btc.ls.toFixed(2) : “н/д”),
+“”,
+“ETH: “ + fp(eth.price,1) + “ | 24ч: “ + eth.chg24.toFixed(2) + “% | MA200: “ + fp(eV.MA200,0) + “ | RSI: “ + (eV.RSI ? eV.RSI.toFixed(1) : “н/д”) + “ | Fund: “ + (eth.fund*100).toFixed(4) + “% | L/S: “ + (eth.ls ? eth.ls.toFixed(2) : “н/д”),
+“”,
+“ETH/BTC: “ + eb,
+“”,
+“Лонг, шорт или ждём? Один ключевой уровень на каждый актив. Только текст.”
+].join(”\n”)
+
+const req = new Request(“https://api.anthropic.com/v1/messages”)
+req.method = “POST”
+req.headers = {“Content-Type”: “application/json”}
+req.body = JSON.stringify({
+model: “claude-sonnet-4-20250514”,
+max_tokens: 500,
+messages: [{role: “user”, content: prompt}]
+})
+
+try {
+const resp = await req.loadJSON()
+const text = resp.content && resp.content[0] ? resp.content[0].text : “Нет ответа”
+const ra = new Alert()
+ra.title = “Wolf AI”
+ra.message = text
+ra.addAction(“OK”)
+await ra.present()
+} catch(e) {
+const ea = new Alert()
+ea.title = “Ошибка AI”
+ea.message = e.message
+ea.addCancelAction(“OK”)
+await ea.present()
+}
+}
+
+async function main() {
+let data
+try {
+data = await loadAll()
+} catch(e) {
+if (config.runsInWidget) {
+const w = new ListWidget()
+w.backgroundColor = BG
+w.setPadding(10,12,10,12)
+const t = w.addText(“WOLF TERMINAL”)
+t.font = new Font(MONO, 11)
+t.textColor = GOLD
+w.addSpacer(4)
+const err = w.addText(“Ошибка: “ + e.message)
+err.font = new Font(MONO, 9)
+err.textColor = RED
+Script.setWidget(w)
+} else {
+const a = new Alert()
+a.title = “Ошибка”
+a.message = e.message
+a.addCancelAction(“OK”)
+await a.present()
+}
+Script.complete()
+return
+}
+
+if (config.runsInWidget) {
+const size = config.widgetFamily === “small” ? “small” : “medium”
+Script.setWidget(buildWidget(data, size))
+} else {
+await showFull(data)
+}
+Script.complete()
+}
+
+await main()
